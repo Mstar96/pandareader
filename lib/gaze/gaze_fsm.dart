@@ -1,9 +1,30 @@
 import 'package:flutter/foundation.dart';
 
+/// 视线翻页的检测轴与触发方向
+enum GazeDirection {
+  downToUp, // 低头待命，抬头翻页（普通文字书、上下方向漫画）
+  upToDown, // 抬头待命，低头翻页
+  leftToRight, // 看左待命，看右翻页（左→右阅读的漫画）
+  rightToLeft; // 看右待命，看左翻页（日漫右→左）
+
+  bool get isHorizontal =>
+      this == GazeDirection.leftToRight || this == GazeDirection.rightToLeft;
+
+  String get label => switch (this) {
+    GazeDirection.downToUp => '低头→抬头',
+    GazeDirection.upToDown => '抬头→低头',
+    GazeDirection.leftToRight => '看左→看右',
+    GazeDirection.rightToLeft => '看右→看左',
+  };
+}
+
 /// 统一的视线输入数据结构（ARKit / MediaPipe / 滑块共用）
 class GazeSample {
   /// 归一化垂直视线位置：0.0 = 屏幕顶部，1.0 = 屏幕底部
   final double verticalPosition;
+
+  /// 归一化水平视线位置：0.0 = 屏幕左侧，1.0 = 屏幕右侧
+  final double? horizontalPosition;
 
   /// 眨眼强度：0.0 = 睁眼，1.0 = 完全闭合
   final double blink;
@@ -12,6 +33,7 @@ class GazeSample {
 
   GazeSample({
     required this.verticalPosition,
+    this.horizontalPosition,
     this.blink = 0.0,
     DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now();
@@ -24,6 +46,7 @@ enum GazePhase {
 }
 
 class GazeFsm extends ChangeNotifier {
+  GazeDirection direction;
   double bottomThreshold;
   double topThreshold;
   double minUpwardJump;
@@ -55,6 +78,7 @@ class GazeFsm extends ChangeNotifier {
   GazeFsm({
     required this.onTriggerTurnPage,
     this.onArmed,
+    this.direction = GazeDirection.downToUp,
     this.bottomThreshold = 0.76,
     this.topThreshold = 0.32,
     this.minUpwardJump = 0.42,
@@ -72,11 +96,16 @@ class GazeFsm extends ChangeNotifier {
 
   /// 从设置面板实时热更新参数，无需重建状态机
   void updateConfig({
+    GazeDirection? direction,
     double? bottomThreshold,
     double? topThreshold,
     Duration? dwellDuration,
     Duration? cooldownDuration,
   }) {
+    if (direction != null && direction != this.direction) {
+      this.direction = direction;
+      reset();
+    }
     if (bottomThreshold != null) this.bottomThreshold = bottomThreshold;
     if (topThreshold != null) this.topThreshold = topThreshold;
     if (dwellDuration != null) this.dwellDuration = dwellDuration;
@@ -98,8 +127,21 @@ class GazeFsm extends ChangeNotifier {
     return (elapsed / dwellDuration.inMilliseconds).clamp(0.0, 1.0);
   }
 
+  /// 把任意方向的视线映射成统一坐标：高值 = 待命区，低值 = 触发区
+  double? _primaryOf(GazeSample sample) {
+    return switch (direction) {
+      GazeDirection.downToUp => sample.verticalPosition,
+      GazeDirection.upToDown => 1.0 - sample.verticalPosition,
+      GazeDirection.leftToRight =>
+        sample.horizontalPosition == null ? null : 1.0 - sample.horizontalPosition!,
+      GazeDirection.rightToLeft => sample.horizontalPosition,
+    };
+  }
+
   void processSample(GazeSample sample) {
     final now = sample.timestamp;
+    final primary = _primaryOf(sample);
+    if (primary == null) return;
 
     // 1. 眨眼及睁眼回弹保护窗：彻底拦截眼睑运动造成的假跳变
     if (sample.blink >= blinkThreshold) {
@@ -121,7 +163,7 @@ class GazeFsm extends ChangeNotifier {
     _lastValidAt = now;
 
     // 2. 3 帧中值滤波（削掉单帧毛刺）+ EMA 平滑
-    final raw = sample.verticalPosition.clamp(0.0, 1.0);
+    final raw = primary.clamp(0.0, 1.0);
     _medianWindow.add(raw);
     if (_medianWindow.length > 3) {
       _medianWindow.removeAt(0);

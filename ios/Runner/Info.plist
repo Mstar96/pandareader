@@ -28,6 +28,11 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>用于通过前置摄像头进行视线追踪翻页阅读</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
